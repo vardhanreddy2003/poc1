@@ -1,28 +1,53 @@
-on:
-  push:
-    branches:
-      - main
+- name: Deploy to EC2 using SSH
+  uses: appleboy/ssh-action@v1.0.0
+  with:
+    host: ${{ secrets.EC2_HOST }}
+    username: ${{ secrets.EC2_USER }}
+    key: ${{ secrets.EC2_KEY }}
+    port: 22
+    script: |
+      echo "Deploying application to EC2 instance"
 
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
+      # ensure deploy directory exists and is owned by the SSH user
+      sudo mkdir -p /var/www/html
+      sudo chown -R "$(whoami)":"$(whoami)" /var/www/html
+      cd /var/www/html || { echo "cd /var/www/html failed"; exit 1; }
 
-    steps:
-      - name: Checkout source code
-        uses: actions/checkout@v4
+      # clone if missing, otherwise pull as the deploy user (avoid sudo on git)
+      if [ -d .git ]; then
+        git pull --ff-only || { echo "git pull failed"; exit 1; }
+      else
+        git clone https://github.com/vardhanreddy2003/poc1.git . || { echo "git clone failed"; exit 1; }
+      fi
 
-      - name: Deploy to EC2 using SSH
-        uses: appleboy/ssh-action@v1.0.0
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_KEY }}
-          port: 22
-          script: |
-            echo "Deploying application to EC2 instance"
-            cd /var/www/html
+      # optional: run build steps here (npm install / npm run build / etc)
+      # e.g. if you have a build step:
+      # if [ -f package.json ]; then npm ci && npm run build; fi
 
-            # assuming we already have git repo cloned on the server
-            sudo git pull
+      # ensure nginx is installed and running (detect package manager)
+      if command -v nginx >/dev/null 2>&1; then
+        echo "nginx detected, attempting restart"
+        # try systemctl first, fallback to service
+        if sudo systemctl restart nginx >/dev/null 2>&1; then
+          echo "nginx restarted (systemctl)"
+        else
+          sudo service nginx restart >/dev/null 2>&1 || echo "nginx restart failed, but nginx binary exists"
+        fi
+      else
+        echo "nginx not found — installing"
+        if command -v apt-get >/dev/null 2>&1; then
+          sudo apt-get update && sudo apt-get install -y nginx
+          sudo systemctl enable --now nginx
+        elif command -v yum >/dev/null 2>&1; then
+          sudo yum install -y nginx
+          sudo systemctl enable --now nginx
+        elif command -v dnf >/dev/null 2>&1; then
+          sudo dnf install -y nginx
+          sudo systemctl enable --now nginx
+        else
+          echo "No known package manager to install nginx. Please install nginx manually."
+          exit 1
+        fi
+      fi
 
-            sudo systemctl restart nginx
+      echo "Deploy finished successfully"
